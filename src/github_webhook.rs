@@ -371,10 +371,24 @@ pub fn check_suites_url(owner: &str, repo: &str, sha: &str) -> String {
     )
 }
 
+/// Aplica a base da API do GitHub sobre uma URL canônica: por
+/// padrão a pública; a env `GOSSNAB_GITHUB_API_BASE` troca o
+/// prefixo (GitHub Enterprise e testes herméticos contra um
+/// servidor local). Sem a env, a URL sai intacta.
+pub fn with_github_api_base(url: &str) -> String {
+    match std::env::var("GOSSNAB_GITHUB_API_BASE") {
+        Ok(base) if !base.trim().is_empty() => {
+            url.replacen("https://api.github.com", base.trim_end_matches('/'), 1)
+        }
+        _ => url.to_string(),
+    }
+}
+
 /// GET JSON na API do GitHub. Token opcional via env `GITHUB_TOKEN`
 /// (os espelhos são públicos; o token só folga o limite de taxa).
 fn github_api_get(url: &str) -> Result<serde_json::Value, String> {
-    let mut req = ureq::get(url)
+    let url = with_github_api_base(url);
+    let mut req = ureq::get(&url)
         .header("User-Agent", "gossnab/1.0.0")
         .header("Accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("GITHUB_TOKEN") {
