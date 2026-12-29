@@ -61,14 +61,31 @@ Evento diferente de `check_suite` → 202 ignorado.
 
 ### Webhook perdido: reconciliação por polling
 
-- `fetch_check_suites(owner, repo)`: consulta
-  `GET https://api.github.com/repos/<dono>/<repo>/check-suites`
-  (token opcional via env `GITHUB_TOKEN`) e devolve os fatos das
-  suítes recentes no mesmo formato do webhook.
+- O dono do espelho de cada repo vem do **próprio repo catalogado**:
+  o `owner` é a primeira parte do `slug` (`<dono>/<nome>`) gravado no
+  banco — nunca de uma constante global. Entrada catalogada sem dono
+  no slug é erro nomeado no log e o repo é pulado (os demais seguem).
+  (Emenda do #151: a constante `DEFAULT_MIRROR_OWNER` fazia a
+  reconciliação consultar todos os repos sob a conta antiga e
+  receber 404 de todos, inclusive dos já transferidos pra org.)
+- A consulta é **por commit**, em dois passos (token opcional via
+  env `GITHUB_TOKEN`):
+  1. `fetch_recent_commit_shas(owner, repo)`: consulta
+     `GET https://api.github.com/repos/<dono>/<repo>/commits?per_page=<N>`
+     e devolve os SHAs recentes (cabeça da branch padrão primeiro).
+  2. `fetch_check_suites(owner, repo, sha)`: consulta
+     `GET https://api.github.com/repos/<dono>/<repo>/commits/<sha>/check-suites`
+     e devolve os fatos das suítes daquele commit no mesmo formato
+     do webhook.
+  A forma repo-wide (`GET /repos/<dono>/<repo>/check-suites`) **não**
+  é usada: ela responde 404 (provado no #151 contra a mojuba, com e
+  sem a org no caminho); a forma por commit responde 200 com as
+  suítes do SHA.
 - `run_github_reconcile_tick(state)`: para cada repo catalogado,
-  busca as suítes e aplica `process_github_event` a cada uma — a
-  **mesma** decisão e a **mesma** idempotência do webhook. Erro num
-  repo é logado e não derruba os demais.
+  busca os SHAs recentes e as suítes de cada um e aplica
+  `process_github_event` a cada fato — a **mesma** decisão e a
+  **mesma** idempotência do webhook. Erro num repo é logado e não
+  derruba os demais.
 - Amarração: laço próprio no `server_cli` ao lado do laço de
   reconciliação de CI, com intervalo longo (600 s) — webhook
   gerencia o estado, polling só reconcilia, com orçamento de carga.
