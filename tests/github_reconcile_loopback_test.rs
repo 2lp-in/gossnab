@@ -33,7 +33,9 @@ async fn tique_da_reconciliacao_despacha_uma_vez_pelo_caminho_por_commit() {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut reader = BufReader::new(stream.try_clone().expect("clone do stream"));
             let mut request_line = String::new();
-            reader.read_line(&mut request_line).expect("linha do pedido");
+            reader
+                .read_line(&mut request_line)
+                .expect("linha do pedido");
             // Consome os headers até a linha vazia.
             loop {
                 let mut line = String::new();
@@ -47,14 +49,10 @@ async fn tique_da_reconciliacao_despacha_uma_vez_pelo_caminho_por_commit() {
                 .nth(1)
                 .unwrap_or("")
                 .to_string();
-            paths_in_thread
-                .lock()
-                .expect("mutex")
-                .push(path.clone());
+            paths_in_thread.lock().expect("mutex").push(path.clone());
             let (status, body) = if path == "/repos/2lp-in/ficticio/commits?per_page=10" {
                 ("200 OK", format!("[{{\"sha\":\"{}\"}}]", SHA))
-            } else if path == format!("/repos/2lp-in/ficticio/commits/{}/check-suites", SHA)
-            {
+            } else if path == format!("/repos/2lp-in/ficticio/commits/{}/check-suites", SHA) {
                 (
                     "200 OK",
                     format!(
@@ -71,9 +69,7 @@ async fn tique_da_reconciliacao_despacha_uma_vez_pelo_caminho_por_commit() {
                 body.len(),
                 body
             );
-            stream
-                .write_all(response.as_bytes())
-                .expect("resposta");
+            stream.write_all(response.as_bytes()).expect("resposta");
             stream.flush().expect("flush");
         }
     });

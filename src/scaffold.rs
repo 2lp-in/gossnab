@@ -326,13 +326,7 @@ fn write_gost_anatomy(
          primary_ssh_url = git@{}:{}/{}.git\n\
          mirrors = codeberg,github\n\
          mirror_owner = {}\n",
-        DEFAULT_FORGE_DOMAIN,
-        owner,
-        opts.name,
-        DEFAULT_FORGE_DOMAIN,
-        owner,
-        opts.name,
-        owner
+        DEFAULT_FORGE_DOMAIN, owner, opts.name, DEFAULT_FORGE_DOMAIN, owner, opts.name, owner
     );
     fs::write(root.join(".cccprc"), cccprc).map_err(|e| e.to_string())?;
     Ok(())

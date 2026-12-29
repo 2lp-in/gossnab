@@ -420,12 +420,8 @@ pub fn parse_commits_response(body: &serde_json::Value) -> Vec<String> {
 /// Busca os SHAs dos commits recentes de um repo na API do GitHub.
 pub fn fetch_recent_commit_shas(owner: &str, repo: &str) -> Result<Vec<String>, String> {
     let url = commits_url(owner, repo, RECENT_COMMITS_PER_PAGE);
-    let body = github_api_get(&url).map_err(|e| {
-        format!(
-            "Falha ao consultar commits de {}/{}: {}",
-            owner, repo, e
-        )
-    })?;
+    let body = github_api_get(&url)
+        .map_err(|e| format!("Falha ao consultar commits de {}/{}: {}", owner, repo, e))?;
     Ok(parse_commits_response(&body))
 }
 
