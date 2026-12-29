@@ -8,7 +8,7 @@
 //! Webhook perdido é coberto pela reconciliação por polling no fim
 //! deste módulo: mesma decisão, mesma idempotência.
 
-use crate::models::AppState;
+use crate::models::{AppState, RepoEntry};
 use axum::http::StatusCode;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -303,16 +303,78 @@ pub fn handle_github_webhook(
 
 // ---------- Reconciliação: webhook perdido, polling cobre ----------
 
-/// Busca as check suites recentes de um repo na API do GitHub e
-/// devolve os fatos no mesmo formato do webhook. Token opcional via
-/// env `GITHUB_TOKEN` (os espelhos são públicos; o token só folga o
-/// limite de taxa).
-pub fn fetch_check_suites(owner: &str, repo: &str) -> Result<Vec<CheckSuiteFacts>, String> {
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/check-suites?per_page=30",
-        owner, repo
-    );
-    let mut req = ureq::get(&url)
+/// O dono do espelho de um repo catalogado, derivado do `slug`
+/// (`<dono>/<nome>`) gravado no banco — nunca de uma constante
+/// global. `None` quando o slug não carrega dono (ou carrega nome
+/// vazio): a entrada não tem como ser consultada no GitHub
+/// (gossnab#151).
+pub fn github_owner_from_slug(slug: &str) -> Option<&str> {
+    let (owner, name) = slug.split_once('/')?;
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(owner)
+}
+
+/// Um alvo da reconciliação GitHub: o repo catalogado sob o dono do
+/// seu próprio slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileTarget {
+    pub owner: String,
+    pub repo: String,
+    pub slug: String,
+}
+
+/// Monta os alvos da reconciliação a partir do catálogo: um por
+/// slug (deduplicado), só com as entradas cujo slug carrega dono.
+/// Peça pura, testável — é ela que garante que cada repo é
+/// consultado sob o dono dele, e não sob uma conta fixa.
+pub fn github_reconcile_targets(repos: &[RepoEntry]) -> Vec<ReconcileTarget> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut targets = Vec::new();
+    for entry in repos {
+        if seen.contains(&entry.slug.as_str()) {
+            continue;
+        }
+        seen.push(entry.slug.as_str());
+        if let Some(owner) = github_owner_from_slug(&entry.slug) {
+            targets.push(ReconcileTarget {
+                owner: owner.to_string(),
+                repo: entry.name.clone(),
+                slug: entry.slug.clone(),
+            });
+        }
+    }
+    targets
+}
+
+/// Quantos commits recentes a reconciliação confere por repo a cada
+/// tique — a janela que cobre um webhook perdido sem varrer o
+/// histórico inteiro (polling só reconcilia, com orçamento).
+pub const RECENT_COMMITS_PER_PAGE: u32 = 10;
+
+/// URL da lista de commits recentes de um repo (peça pura).
+pub fn commits_url(owner: &str, repo: &str, per_page: u32) -> String {
+    format!(
+        "https://api.github.com/repos/{}/{}/commits?per_page={}",
+        owner, repo, per_page
+    )
+}
+
+/// URL das check suites de um commit (peça pura). A forma por
+/// commit é a que responde: a repo-wide
+/// (`/repos/{owner}/{repo}/check-suites`) devolve 404 (gossnab#151).
+pub fn check_suites_url(owner: &str, repo: &str, sha: &str) -> String {
+    format!(
+        "https://api.github.com/repos/{}/{}/commits/{}/check-suites",
+        owner, repo, sha
+    )
+}
+
+/// GET JSON na API do GitHub. Token opcional via env `GITHUB_TOKEN`
+/// (os espelhos são públicos; o token só folga o limite de taxa).
+fn github_api_get(url: &str) -> Result<serde_json::Value, String> {
+    let mut req = ureq::get(url)
         .header("User-Agent", "gossnab/1.0.0")
         .header("Accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("GITHUB_TOKEN") {
@@ -320,22 +382,58 @@ pub fn fetch_check_suites(owner: &str, repo: &str) -> Result<Vec<CheckSuiteFacts
             req = req.header("Authorization", format!("Bearer {}", token));
         }
     }
-    let mut resp = req.call().map_err(|e| {
+    let mut resp = req.call().map_err(|e| e.to_string())?;
+    resp.body_mut().read_json().map_err(|e| e.to_string())
+}
+
+/// Converte a resposta de `GET /repos/{owner}/{repo}/commits` na
+/// lista de SHAs, em ordem (a cabeça primeiro). Itens sem `sha`
+/// textual são ignorados (peça pura, testável).
+pub fn parse_commits_response(body: &serde_json::Value) -> Vec<String> {
+    let mut shas = Vec::new();
+    if let Some(commits) = body.as_array() {
+        for commit in commits {
+            if let Some(sha) = commit["sha"].as_str() {
+                if !sha.is_empty() {
+                    shas.push(sha.to_string());
+                }
+            }
+        }
+    }
+    shas
+}
+
+/// Busca os SHAs dos commits recentes de um repo na API do GitHub.
+pub fn fetch_recent_commit_shas(owner: &str, repo: &str) -> Result<Vec<String>, String> {
+    let url = commits_url(owner, repo, RECENT_COMMITS_PER_PAGE);
+    let body = github_api_get(&url).map_err(|e| {
         format!(
-            "Falha ao consultar check-suites de {}/{}: {}",
+            "Falha ao consultar commits de {}/{}: {}",
             owner, repo, e
         )
     })?;
-    let body: serde_json::Value = resp.body_mut().read_json().map_err(|e| {
+    Ok(parse_commits_response(&body))
+}
+
+/// Busca as check suites de um commit na API do GitHub e devolve
+/// os fatos no mesmo formato do webhook.
+pub fn fetch_check_suites(
+    owner: &str,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<CheckSuiteFacts>, String> {
+    let url = check_suites_url(owner, repo, sha);
+    let body = github_api_get(&url).map_err(|e| {
         format!(
-            "Falha ao interpretar check-suites de {}/{}: {}",
-            owner, repo, e
+            "Falha ao consultar check-suites de {}/{} @ {}: {}",
+            owner, repo, sha, e
         )
     })?;
     Ok(parse_check_suites_response(owner, repo, &body))
 }
 
-/// Converte a resposta de `GET /repos/{owner}/{repo}/check-suites`
+/// Converte a resposta de
+/// `GET /repos/{owner}/{repo}/commits/{ref}/check-suites`
 /// nos mesmos fatos que o webhook produz (peça pura, testável).
 pub fn parse_check_suites_response(
     owner: &str,
@@ -366,36 +464,48 @@ pub fn parse_check_suites_response(
 }
 
 /// Um tique da reconciliação do GitHub: para cada repo catalogado,
-/// confere as check suites recentes e aplica a mesma decisão do
-/// webhook (que é idempotente). Erro num repo é logado e não derruba
-/// os demais — polling só reconcilia, com orçamento de carga.
+/// sob o dono do slug dele, confere os commits recentes e as check
+/// suites de cada um, aplicando a mesma decisão do webhook (que é
+/// idempotente). Erro num repo é logado e não derruba os demais —
+/// polling só reconcilia, com orçamento de carga. Entrada sem dono
+/// no slug é erro nomeado no log e fica fora dos alvos.
 pub fn run_github_reconcile_tick(state: &Arc<AppState>) {
     let Some(ref db) = state.db else {
         return;
     };
     let repos = db.get_all_repos().unwrap_or_default();
-    let mut seen: Vec<String> = Vec::new();
     for entry in &repos {
-        if seen.contains(&entry.name) {
-            continue;
+        if github_owner_from_slug(&entry.slug).is_none() {
+            eprintln!(
+                "★ [RECONCILIAÇÃO/GITHUB] {}: slug '{}' sem dono — repo pulado (o dono do espelho vem do slug catalogado)",
+                entry.name, entry.slug
+            );
         }
-        seen.push(entry.name.clone());
-        // O espelho no GitHub vive sob a proprietária dos espelhos.
-        let owner = crate::scaffold::DEFAULT_MIRROR_OWNER;
-        match fetch_check_suites(owner, &entry.name) {
-            Ok(suites) => {
-                for facts in &suites {
-                    let decision = process_github_event(state, facts);
-                    if matches!(decision, PublishDecision::Dispatch { .. }) {
-                        eprintln!(
-                            "★ [RECONCILIAÇÃO/GITHUB] webhook perdido recuperado: {} @ {}",
-                            facts.repo_full_name, facts.sha
-                        );
+    }
+    for target in github_reconcile_targets(&repos) {
+        let shas = match fetch_recent_commit_shas(&target.owner, &target.repo) {
+            Ok(shas) => shas,
+            Err(e) => {
+                eprintln!("★ [RECONCILIAÇÃO/GITHUB] {}: {}", target.repo, e);
+                continue;
+            }
+        };
+        for sha in &shas {
+            match fetch_check_suites(&target.owner, &target.repo, sha) {
+                Ok(suites) => {
+                    for facts in &suites {
+                        let decision = process_github_event(state, facts);
+                        if matches!(decision, PublishDecision::Dispatch { .. }) {
+                            eprintln!(
+                                "★ [RECONCILIAÇÃO/GITHUB] webhook perdido recuperado: {} @ {}",
+                                facts.repo_full_name, facts.sha
+                            );
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                eprintln!("★ [RECONCILIAÇÃO/GITHUB] {}: {}", entry.name, e);
+                Err(e) => {
+                    eprintln!("★ [RECONCILIAÇÃO/GITHUB] {}: {}", target.repo, e);
+                }
             }
         }
     }
