@@ -23,7 +23,11 @@ async fn tique_da_reconciliacao_despacha_uma_vez_pelo_caminho_por_commit() {
     let port = listener.local_addr().expect("porta").port();
     let paths = Arc::new(Mutex::new(Vec::<String>::new()));
     let paths_in_thread = paths.clone();
-    let server = std::thread::spawn(move || {
+    // A thread do servidor é destacada de propósito (sem `join`):
+    // se o código sob teste fizer menos pedidos que o esperado —
+    // exatamente o que um mutante de corpo faz —, o teste tem que
+    // FALHAR rápido na asserção, nunca travar esperando conexão.
+    let _server = std::thread::spawn(move || {
         // Dois tiques × dois pedidos (commits, depois check-suites).
         for _ in 0..4 {
             let (mut stream, _) = listener.accept().expect("accept");
@@ -108,7 +112,13 @@ async fn tique_da_reconciliacao_despacha_uma_vez_pelo_caminho_por_commit() {
     run_github_reconcile_tick(&state);
 
     std::env::remove_var("GOSSNAB_GITHUB_API_BASE");
-    server.join().expect("servidor local");
+
+    // Espera limitada pelos 4 caminhos: com o código íntegro eles
+    // já chegaram; com mutante, a espera vence e a asserção cai.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while paths.lock().expect("mutex").len() < 4 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 
     let records = db
         .list_dispatches(None, None, Some("publish-dev"), 50)

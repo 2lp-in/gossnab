@@ -5,7 +5,7 @@
 
 use gossnab::github_webhook::{
     check_suites_url, commits_url, github_owner_from_slug, github_reconcile_targets,
-    parse_commits_response,
+    parse_commits_response, with_github_api_base,
 };
 use gossnab::models::RepoEntry;
 
@@ -92,6 +92,28 @@ fn parse_dos_commits_extrai_os_shas_em_ordem() {
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string()
         ]
     );
+}
+
+#[test]
+fn base_da_api_vazia_ou_so_espacos_e_ignorada() {
+    // Mutação (ph7): a guarda `!base.trim().is_empty()` de
+    // with_github_api_base não pode virar `true` — env vazia ou só
+    // de espaços NÃO é base, e a URL canônica sai intacta. Nenhum
+    // outro teste deste binário lê essa env, então o exercício é
+    // seguro aqui.
+    let url = "https://api.github.com/repos/2lp-in/mojuba/commits?per_page=10";
+    std::env::remove_var("GOSSNAB_GITHUB_API_BASE");
+    assert_eq!(with_github_api_base(url), url);
+    std::env::set_var("GOSSNAB_GITHUB_API_BASE", "");
+    assert_eq!(with_github_api_base(url), url);
+    std::env::set_var("GOSSNAB_GITHUB_API_BASE", "   ");
+    assert_eq!(with_github_api_base(url), url);
+    std::env::set_var("GOSSNAB_GITHUB_API_BASE", "http://127.0.0.1:9999/");
+    assert_eq!(
+        with_github_api_base(url),
+        "http://127.0.0.1:9999/repos/2lp-in/mojuba/commits?per_page=10"
+    );
+    std::env::remove_var("GOSSNAB_GITHUB_API_BASE");
 }
 
 #[test]
