@@ -10,7 +10,6 @@ pub const DEFAULT_PROFILE_URL: &str = "https://lilya.2lp.in";
 pub const DEFAULT_PROFILE_VERSION: &str = "2.3.0";
 pub const DEFAULT_OWNER: &str = "lumen";
 pub const DEFAULT_FORGE_DOMAIN: &str = "gambi.2lp.in";
-pub const DEFAULT_MIRROR_OWNER: &str = "lumenpink";
 pub const DEFAULT_VERSION_CONTENT: &str = "0.1.0-dev.1\n";
 
 #[derive(Debug, Clone)]
@@ -315,6 +314,9 @@ fn write_gost_anatomy(
     );
     fs::write(gost_dir.join("delivery.toml"), delivery_toml).map_err(|e| e.to_string())?;
 
+    // O `mirror_owner` declarado é o dono do próprio repo: o espelho
+    // vive sob o mesmo dono do contexto (org), nunca uma constante
+    // global com a conta de outra era (gossnab#151).
     let cccprc = format!(
         "agent_var_lang = portuguese\n\
          primary_forge_type = forgejo\n\
@@ -324,13 +326,7 @@ fn write_gost_anatomy(
          primary_ssh_url = git@{}:{}/{}.git\n\
          mirrors = codeberg,github\n\
          mirror_owner = {}\n",
-        DEFAULT_FORGE_DOMAIN,
-        owner,
-        opts.name,
-        DEFAULT_FORGE_DOMAIN,
-        owner,
-        opts.name,
-        DEFAULT_MIRROR_OWNER
+        DEFAULT_FORGE_DOMAIN, owner, opts.name, DEFAULT_FORGE_DOMAIN, owner, opts.name, owner
     );
     fs::write(root.join(".cccprc"), cccprc).map_err(|e| e.to_string())?;
     Ok(())
